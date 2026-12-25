@@ -1,113 +1,31 @@
-import subprocess
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
-import yt_dlp
+name: Build Debug APK
 
-app = FastAPI(title="StreamVault 4K Backend")
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
 
-DESKTOP_UA = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-)
-
-
-class CheckRequest(BaseModel):
-    url: str
-    lang: str = "en"
-    country: str = "US"
-    platform: str = "Web"
-
-
-class DownloadRequest(BaseModel):
-    url: str
-    format: str
-    lang: str = "en"
-    country: str = "US"
-
-
-@app.get("/")
-def health():
-    return {"status": "ok"}
-
-
-@app.post("/v1/dlp/check")
-def check_video(req: CheckRequest):
-    ydl_opts = {
-        "quiet": True,
-        "no_warnings": True,
-        "skip_download": True,
-        "http_headers": {"User-Agent": DESKTOP_UA, "Referer": req.url},
-    }
-    try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(req.url, download=False)
-    except Exception as exc:
-        return {"err_code": 502, "err_msg": str(exc), "data": None}
-
-    download_list, raw_video, raw_audio = [], [], []
-    for f in info.get("formats", []):
-        vcodec = f.get("vcodec")  # None = unknown (often a muxed MP4)
-        acodec = f.get("acodec")
-        height = f.get("height") or 0
-        fmt_id = str(f.get("format_id", ""))
-        if not fmt_id:
-            continue
-
-        entry = {
-            "id": fmt_id,
-            "ext": f.get("ext") or "mp4",
-            "res_text": f"{height}p" if height else (f.get("format_note") or fmt_id),
-            "filesize": int(f.get("filesize") or f.get("filesize_approx") or 0),
-            "vcodec": vcodec or "",
-            "acodec": acodec or "",
-        }
-
-        if vcodec == "none" and acodec != "none":
-            raw_audio.append(entry)
-        elif acodec == "none" and vcodec != "none":
-            raw_video.append(entry)
-        else:
-            # Both present OR unknown (None) -> playable muxed stream
-            download_list.append(entry)
-
-    return {
-        "err_code": 0,
-        "err_msg": "",
-        "data": {
-            "id": info.get("id", ""),
-            "title": info.get("title", "Video"),
-            "duration": info.get("duration", 0),
-            "thumbnail": info.get("thumbnail", ""),
-            "download": download_list,
-            "raw_video": raw_video,
-            "raw_audio": raw_audio,
-        },
-    }
-
-
-@app.post("/v1/dlp/download")
-def download_video(req: DownloadRequest):
-    cmd = [
-        "yt-dlp",
-        "--user-agent", DESKTOP_UA,
-        "--referer", req.url,
-        "-f", req.format,
-        "-o", "-",
-        req.url,
-    ]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    if proc.stdout is None:
-        raise HTTPException(status_code=500, detail="Failed to start yt-dlp stream")
-
-    def stream_chunks():
-        try:
-            while True:
-                chunk = proc.stdout.read(65536)
-                if not chunk:
-                    break
-                yield chunk
-        finally:
-            proc.terminate()
-
-    return StreamingResponse(stream_chunks(), media_type="video/mp4")
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.10.2
+      - name: Unzip and Build Debug APK
+        run: |
+          rm -rf _build_src
+          mkdir -p _build_src
+          unzip -o StreamVault4K-Android.zip -d _build_src
+          cd _build_src/StreamVault4K
+          gradle assembleDebug
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: StreamVault4K-debug-apk
+          path: _build_src/StreamVault4K/app/build/outputs/apk/debug/app-debug.apk
